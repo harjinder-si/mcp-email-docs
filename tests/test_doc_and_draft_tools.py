@@ -341,5 +341,5 @@ def test_draft_tool_has_no_send_parameter() -> None:
 
     tools = {t.name: t for t in getattr(mcp, "_tool_manager").list_tools()}
     props = tools["create_gmail_draft"].parameters.get("properties") or {}
-    assert set(props) == {"to", "subject", "body", "cc"}
+    assert set(props) == {"to", "subject", "body", "cc", "html_body"}
     assert "never sends" in tools["create_gmail_draft"].description.lower()

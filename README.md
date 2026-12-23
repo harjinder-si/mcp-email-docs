@@ -5,10 +5,10 @@ Client-agnostic [MCP](https://modelcontextprotocol.io) server with these tools:
 | Tool | Action |
 |---|---|
 | `send_email` | Send mail from the user's Gmail account |
-| `create_gmail_draft` | Save a plain-text draft in Gmail (never sends) |
+| `create_gmail_draft` | Save a draft in Gmail, plain text or with an optional HTML version (never sends) |
 | `append_to_google_doc` | Append plain text to an existing Google Doc (ID or URL) |
-| `create_google_doc` | Create a Google Doc with a title and plain-text body |
-| `replace_google_doc_body` | Overwrite a Doc's whole body, keeping its ID and title |
+| `create_google_doc` | Create a Google Doc with a title and a plain-text or Markdown-subset body |
+| `replace_google_doc_body` | Overwrite a Doc's whole body (plain or Markdown subset), keeping its ID and title |
 | `get_google_doc` | Read a Doc's title and plain-text body |
 
 Transports: **stdio** (local clients) and **Streamable HTTP** (remote / custom agents).
@@ -276,6 +276,79 @@ See [examples/agent_client.py](examples/agent_client.py).
 
 - Success: `{"status":"appended","document_id":"…","characters_appended":N,"document_url":"…"}`
 - Dry-run: `{"status":"dry_run", …}`
+
+### `create_gmail_draft`
+
+Saves a draft only; it never sends, schedules, or forwards.
+
+```json
+{
+  "to": ["you@example.com"],
+  "subject": "Weekly pulse – W52",
+  "body": "Weekly pulse – W52\n\nRatings up, NPS flat.",
+  "cc": [],
+  "html_body": "<h2>Weekly pulse – W52</h2><p>Ratings <b>up</b>, NPS flat.</p>"
+}
+```
+
+- `html_body` (optional, default `null`): when set, the draft is `multipart/alternative` with `body` as the `text/plain` part and `html_body` as the `text/html` part (both UTF-8). When omitted, the draft is a single `text/plain` message, exactly as before.
+- Success: `{"status":"drafted","draft_id":"…","message_id":"…"}`
+- Dry-run: `{"status":"dry_run", …}` (includes `html_body_bytes` when `html_body` is set)
+
+### `create_google_doc` / `replace_google_doc_body`
+
+```json
+{
+  "title": "Pulse – 2026-W52",
+  "body": "# Weekly pulse\n\nRatings **up**, NPS **flat**.\n\n## Themes\n- Login · OTP delays\n- App ‑ crash on launch\n\n## Actions\n1. Fix OTP retry\n2. Ship crash fix\n---",
+  "format": "markdown"
+}
+```
+
+`replace_google_doc_body` takes `document` (ID or URL) instead of `title` and keeps the document's ID and title.
+
+`format` (optional, default `"plain"`):
+
+- `"plain"`: the body is written verbatim, exactly as before.
+- `"markdown"`: only this subset is interpreted; everything else is written as plain text:
+
+| Input | Result |
+|---|---|
+| `# line`, `## line`, `### line` | Heading 1 / 2 / 3, marker removed |
+| `**text**` | Bold, markers removed; several per line; also inside headings and list items |
+| `- item` or `• item` | Bulleted list paragraph (`BULLET_DISC_CIRCLE_SQUARE`) |
+| `1. item` | Numbered list paragraph (`NUMBERED_DECIMAL_ALPHA_ROMAN`) |
+| `---` or a line of `─` | Kept as plain text |
+
+Consecutive list items of the same kind form one list; a blank or non-list line ends it. Unmatched asterisks (`2 * 3`, `**open`), `####`, `* item`, and quoted text pass through unchanged. In markdown mode, `replace_google_doc_body` also clears existing headings, bullets, and text styles so old formatting doesn't leak into the new body.
+
+- Success: `{"status":"created"|"replaced","document_id":"…","document_url":"…","characters_written":N, …}`. In markdown mode `characters_written` counts the stripped text and the result includes `"format":"markdown"`.
+
+### `get_google_doc`
+
+Read-only. Returns `{"status":"ok","document_id":"…","document_url":"…","title":"…","body":"…"}`.
+
+**Read-back rule:** `body` is the text of every paragraph joined in order, with the document's single final newline removed. Bullets and list numbers are rendered by Docs and are not part of the text. So for a doc written by this server:
+
+- `format="plain"`: `body` equals the body that was written.
+- `format="markdown"`: `body` equals the written body after line endings are normalized to `\n`, the leading `# `, `## `, `### `, `- `, `• ` or `N. ` marker (and any further spaces after it) is removed from each line that starts with one and has text after it, and each matched `**` pair is removed. All other characters are returned unchanged.
+
+For the example above, `get_google_doc` returns:
+
+```text
+Weekly pulse
+
+Ratings up, NPS flat.
+
+Themes
+Login · OTP delays
+App ‑ crash on launch
+
+Actions
+Fix OTP retry
+Ship crash fix
+---
+```
 
 ---
 

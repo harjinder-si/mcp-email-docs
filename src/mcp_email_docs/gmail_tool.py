@@ -144,13 +144,21 @@ def send_email(
 
 
 def build_draft_message(payload: DraftEmailInput) -> EmailMessage:
-    """Plain-text MIME message for a Gmail draft."""
+    """MIME message for a Gmail draft.
+
+    Plain text only, or multipart/alternative (text/plain + text/html) when
+    html_body is set.
+    """
     msg = EmailMessage()
     msg["To"] = ", ".join(payload.to)
     msg["Subject"] = payload.subject
     if payload.cc:
         msg["Cc"] = ", ".join(payload.cc)
-    msg.set_content(payload.body, subtype="plain")
+    if payload.html_body is None:
+        msg.set_content(payload.body, subtype="plain")
+        return msg
+    msg.set_content(payload.body, subtype="plain", charset="utf-8")
+    msg.add_alternative(payload.html_body, subtype="html", charset="utf-8")
     return msg
 
 
@@ -176,7 +184,7 @@ def create_gmail_draft(
             len(payload.subject),
             len(payload.body.encode("utf-8")),
         )
-        return {
+        result: dict[str, Any] = {
             "status": "dry_run",
             "draft_id": None,
             "message_id": None,
@@ -185,6 +193,9 @@ def create_gmail_draft(
             "subject": payload.subject,
             "body_bytes": len(payload.body.encode("utf-8")),
         }
+        if payload.html_body is not None:
+            result["html_body_bytes"] = len(payload.html_body.encode("utf-8"))
+        return result
 
     service = gmail_service or build_service("gmail", "v1", settings=settings)
     raw = mime_to_gmail_raw(build_draft_message(payload))

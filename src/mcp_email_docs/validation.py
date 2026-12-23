@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import re
 from email.utils import parseaddr
+from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
+
+DocFormat = Literal["plain", "markdown"]
 
 MAX_SUBJECT_LEN = 998
 MAX_BODY_BYTES = 100 * 1024
@@ -263,6 +266,7 @@ class CreateDocInput(BaseModel):
 
     title: str = Field(..., description="Document title")
     body: str = Field(..., description="Plain text body")
+    format: DocFormat = Field(default="plain", description="plain or markdown")
 
     @field_validator("title")
     @classmethod
@@ -287,6 +291,7 @@ class ReplaceDocInput(BaseModel):
 
     document: str = Field(..., description="Google Doc ID or full docs.google.com URL")
     body: str = Field(..., description="Plain text that replaces the whole body")
+    format: DocFormat = Field(default="plain", description="plain or markdown")
 
     @field_validator("document")
     @classmethod
@@ -314,6 +319,9 @@ class DraftEmailInput(BaseModel):
     subject: str = Field(..., description="Email subject (max 998 characters)")
     body: str = Field(..., description="Plain text email body")
     cc: list[str] = Field(default_factory=list, description="CC recipients")
+    html_body: str | None = Field(
+        default=None, description="Optional HTML alternative to body"
+    )
 
     @field_validator("subject")
     @classmethod
@@ -329,6 +337,20 @@ class DraftEmailInput(BaseModel):
     @classmethod
     def validate_body(cls, value: str) -> str:
         return _validate_doc_body(value)
+
+    @field_validator("html_body")
+    @classmethod
+    def validate_html_body(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if value.strip() == "":
+            raise ValueError("html_body must not be empty when provided")
+        size = len(value.encode("utf-8"))
+        if size > MAX_BODY_BYTES:
+            raise ValueError(
+                f"html_body exceeds maximum size of {MAX_BODY_BYTES} bytes ({size} bytes)"
+            )
+        return value
 
     @field_validator("to", "cc", mode="before")
     @classmethod

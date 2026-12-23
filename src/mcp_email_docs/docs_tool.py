@@ -9,6 +9,11 @@ from googleapiclient.errors import HttpError
 
 from mcp_email_docs.auth import AuthError, build_service
 from mcp_email_docs.config import Settings, load_settings
+from mcp_email_docs.doc_markdown import (
+    ParsedMarkdown,
+    build_markdown_requests,
+    parse_markdown,
+)
 from mcp_email_docs.errors import ErrorKind, ToolError, map_http_error
 from mcp_email_docs.retry import call_with_retry
 from mcp_email_docs.validation import (
@@ -128,19 +133,53 @@ def build_insert_at_start_request(text: str) -> dict[str, Any]:
     return {"requests": [{"insertText": {"text": text, "location": {"index": 1}}}]}
 
 
+def _delete_body_requests(body_end_index: int) -> list[dict[str, Any]]:
+    """Delete the whole body, keeping the final newline Docs requires."""
+    if body_end_index <= 2:
+        return []
+    return [
+        {
+            "deleteContentRange": {
+                "range": {"startIndex": 1, "endIndex": body_end_index - 1}
+            }
+        }
+    ]
+
+
 def build_replace_request(text: str, body_end_index: int) -> dict[str, Any]:
     """Delete the whole body (keeping the final newline Docs requires), then insert."""
-    requests: list[dict[str, Any]] = []
-    if body_end_index > 2:
-        requests.append(
-            {
-                "deleteContentRange": {
-                    "range": {"startIndex": 1, "endIndex": body_end_index - 1}
-                }
-            }
-        )
+    requests = _delete_body_requests(body_end_index)
     requests.append({"insertText": {"text": text, "location": {"index": 1}}})
     return {"requests": requests}
+
+
+def build_markdown_create_request(parsed: ParsedMarkdown) -> dict[str, Any]:
+    """Insert stripped text into a new, empty doc and apply its formatting."""
+    return {"requests": build_markdown_requests(parsed, index=1)}
+
+
+def build_markdown_replace_request(
+    parsed: ParsedMarkdown, body_end_index: int
+) -> dict[str, Any]:
+    """Delete the body, insert stripped text, clear inherited styles, apply formatting."""
+    requests = _delete_body_requests(body_end_index)
+    requests.extend(build_markdown_requests(parsed, index=1, reset_styles=True))
+    return {"requests": requests}
+
+
+def _written_text(body: str, fmt: str) -> tuple[str, ParsedMarkdown | None]:
+    """Text that ends up in the doc (and that get_google_doc reads back)."""
+    if fmt == "markdown":
+        parsed = parse_markdown(body)
+        return parsed.text, parsed
+    return body, None
+
+
+def _with_format(result: dict[str, Any], fmt: str) -> dict[str, Any]:
+    """Plain-mode results keep their original shape; markdown results say so."""
+    if fmt != "plain":
+        result["format"] = fmt
+    return result
 
 
 def body_end_index(document: dict[str, Any]) -> int:
@@ -171,23 +210,28 @@ def create_google_doc(
     settings: Settings | None = None,
     docs_service: Any | None = None,
 ) -> dict[str, Any]:
-    """Create a Google Doc with a title and plain-text body."""
+    """Create a Google Doc with a title and a plain-text or Markdown-subset body."""
     settings = settings or load_settings()
     payload = parse_create_doc_input(raw_args)
+    text, parsed = _written_text(payload.body, payload.format)
 
     if settings.dry_run:
         logger.info(
-            "DRY_RUN create_google_doc: title_len=%d characters=%d",
+            "DRY_RUN create_google_doc: title_len=%d characters=%d format=%s",
             len(payload.title),
-            len(payload.body),
+            len(text),
+            payload.format,
         )
-        return {
-            "status": "dry_run",
-            "document_id": None,
-            "document_url": None,
-            "title": payload.title,
-            "characters_written": len(payload.body),
-        }
+        return _with_format(
+            {
+                "status": "dry_run",
+                "document_id": None,
+                "document_url": None,
+                "title": payload.title,
+                "characters_written": len(text),
+            },
+            payload.format,
+        )
 
     service = docs_service or build_service("docs", "v1", settings=settings)
     created = _run_docs_call(
@@ -202,7 +246,10 @@ def create_google_doc(
             ErrorKind.UPSTREAM,
         )
 
-    insert = build_insert_at_start_request(payload.body)
+    if parsed is None:
+        insert = build_insert_at_start_request(payload.body)
+    else:
+        insert = build_markdown_create_request(parsed)
     _run_docs_call(
         lambda: service.documents()
         .batchUpdate(documentId=document_id, body=insert)
@@ -212,17 +259,21 @@ def create_google_doc(
     )
 
     logger.info(
-        "create_google_doc ok document_id=%s characters=%d",
+        "create_google_doc ok document_id=%s characters=%d format=%s",
         document_id,
-        len(payload.body),
+        len(text),
+        payload.format,
     )
-    return {
-        "status": "created",
-        "document_id": document_id,
-        "document_url": document_edit_url(document_id),
-        "title": payload.title,
-        "characters_written": len(payload.body),
-    }
+    return _with_format(
+        {
+            "status": "created",
+            "document_id": document_id,
+            "document_url": document_edit_url(document_id),
+            "title": payload.title,
+            "characters_written": len(text),
+        },
+        payload.format,
+    )
 
 
 def replace_google_doc_body(
@@ -231,24 +282,29 @@ def replace_google_doc_body(
     settings: Settings | None = None,
     docs_service: Any | None = None,
 ) -> dict[str, Any]:
-    """Replace the entire body of an existing Google Doc with plain text."""
+    """Replace the entire body of an existing Google Doc (plain text or Markdown subset)."""
     settings = settings or load_settings()
     payload = parse_replace_doc_input(raw_args)
     document_id = payload.document_id
     doc_url = document_edit_url(document_id)
+    text, parsed = _written_text(payload.body, payload.format)
 
     if settings.dry_run:
         logger.info(
-            "DRY_RUN replace_google_doc_body: document_id=%s characters=%d",
+            "DRY_RUN replace_google_doc_body: document_id=%s characters=%d format=%s",
             document_id,
-            len(payload.body),
+            len(text),
+            payload.format,
         )
-        return {
-            "status": "dry_run",
-            "document_id": document_id,
-            "document_url": doc_url,
-            "characters_written": len(payload.body),
-        }
+        return _with_format(
+            {
+                "status": "dry_run",
+                "document_id": document_id,
+                "document_url": doc_url,
+                "characters_written": len(text),
+            },
+            payload.format,
+        )
 
     service = docs_service or build_service("docs", "v1", settings=settings)
     current = _run_docs_call(
@@ -256,7 +312,11 @@ def replace_google_doc_body(
         document_id=document_id,
         action="read",
     )
-    request = build_replace_request(payload.body, body_end_index(current))
+    end_index = body_end_index(current)
+    if parsed is None:
+        request = build_replace_request(payload.body, end_index)
+    else:
+        request = build_markdown_replace_request(parsed, end_index)
     _run_docs_call(
         lambda: service.documents()
         .batchUpdate(documentId=document_id, body=request)
@@ -266,16 +326,20 @@ def replace_google_doc_body(
     )
 
     logger.info(
-        "replace_google_doc_body ok document_id=%s characters=%d",
+        "replace_google_doc_body ok document_id=%s characters=%d format=%s",
         document_id,
-        len(payload.body),
+        len(text),
+        payload.format,
     )
-    return {
-        "status": "replaced",
-        "document_id": document_id,
-        "document_url": doc_url,
-        "characters_written": len(payload.body),
-    }
+    return _with_format(
+        {
+            "status": "replaced",
+            "document_id": document_id,
+            "document_url": doc_url,
+            "characters_written": len(text),
+        },
+        payload.format,
+    )
 
 
 def get_google_doc(

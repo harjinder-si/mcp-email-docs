@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from mcp.server.fastmcp import FastMCP
 from starlette.types import ASGIApp
@@ -150,27 +150,44 @@ def _safe_document_id(document: str) -> str | None:
         return None
 
 
+_MARKDOWN_FORMAT_HELP = (
+    'format="plain" (default) writes body verbatim. format="markdown" supports only: '
+    '"# ", "## ", "### " line prefixes (headings 1-3); "- " or "• " line prefixes '
+    '(bulleted list); "1. " line prefixes (numbered list); and **bold** pairs anywhere '
+    "in a line. Markers are removed from the written text; everything else, including "
+    "unmatched asterisks and lines of --- or ─, is written as plain text."
+)
+
+
 @mcp.tool(
     name="create_google_doc",
     description=(
-        "Create a new Google Doc with a title and a plain-text body. "
+        "Create a new Google Doc with a title and a body. "
+        f"{_MARKDOWN_FORMAT_HELP} "
         "Returns document_id and document_url. "
         "Use only when the user explicitly asks to create a document."
     ),
 )
-def create_google_doc_tool(title: str, body: str) -> str:
+def create_google_doc_tool(
+    title: str,
+    body: str,
+    format: Literal["plain", "markdown"] = "plain",  # noqa: A002 — public tool parameter name
+) -> str:
     """Create a Google Doc.
 
     Args:
         title: Document title.
-        body: Plain text written as the document body (line breaks preserved).
+        body: Document body text (line breaks preserved).
+        format: "plain" writes body as-is; "markdown" applies the supported subset.
     """
     from mcp_email_docs.config import load_settings
     from mcp_email_docs.docs_tool import create_google_doc
 
     try:
         settings = load_settings()
-        result = create_google_doc({"title": title, "body": body}, settings=settings)
+        result = create_google_doc(
+            {"title": title, "body": body, "format": format}, settings=settings
+        )
         return json.dumps(result)
     except Exception as exc:  # noqa: BLE001
         _raise_tool_error(exc)
@@ -179,18 +196,26 @@ def create_google_doc_tool(title: str, body: str) -> str:
 @mcp.tool(
     name="replace_google_doc_body",
     description=(
-        "Replace the entire body of an existing Google Doc with plain text, "
-        "keeping the same document ID and title. Returns document_id and document_url. "
+        "Replace the entire body of an existing Google Doc, keeping the same document "
+        "ID and title. "
+        f"{_MARKDOWN_FORMAT_HELP} "
+        "In markdown mode existing headings, bullets and text styles are cleared first. "
+        "Returns document_id and document_url. "
         "Use only when the user explicitly asks to overwrite a document. "
         "Accepts a document ID or a full docs.google.com URL."
     ),
 )
-def replace_google_doc_body_tool(document: str, body: str) -> str:
+def replace_google_doc_body_tool(
+    document: str,
+    body: str,
+    format: Literal["plain", "markdown"] = "plain",  # noqa: A002 — public tool parameter name
+) -> str:
     """Overwrite a Google Doc body.
 
     Args:
         document: Google Doc ID or full Google Docs URL.
-        body: Plain text that replaces the whole body (line breaks preserved).
+        body: Text that replaces the whole body (line breaks preserved).
+        format: "plain" writes body as-is; "markdown" applies the supported subset.
     """
     from mcp_email_docs.config import load_settings
     from mcp_email_docs.docs_tool import replace_google_doc_body
@@ -199,7 +224,7 @@ def replace_google_doc_body_tool(document: str, body: str) -> str:
     try:
         settings = load_settings()
         result = replace_google_doc_body(
-            {"document": document, "body": body}, settings=settings
+            {"document": document, "body": body, "format": format}, settings=settings
         )
         return json.dumps(result)
     except Exception as exc:  # noqa: BLE001
@@ -210,7 +235,16 @@ def replace_google_doc_body_tool(document: str, body: str) -> str:
     name="get_google_doc",
     description=(
         "Read a Google Doc and return its document_id, document_url, title, and "
-        "plain-text body. Read-only. "
+        "plain-text body. Read-only; formatting is not returned. "
+        "Read-back rule: body is the text of every paragraph joined in order, with the "
+        "document's single final newline removed. List bullets and numbers are not part "
+        "of the text. So for a doc written by create_google_doc or "
+        "replace_google_doc_body: with format=plain, body equals the body that was "
+        "written; with format=markdown, body equals the written body after line endings "
+        'are normalized to "\\n", the leading "# ", "## ", "### ", "- ", "• " or "N. " '
+        "marker (and any further spaces after it) is removed from each line that starts "
+        'with one and has text after it, and each matched "**" pair is removed. '
+        "All other characters are returned unchanged. "
         "Accepts a document ID or a full docs.google.com URL."
     ),
 )
@@ -235,7 +269,9 @@ def get_google_doc_tool(document: str) -> str:
 @mcp.tool(
     name="create_gmail_draft",
     description=(
-        "Save a plain-text email as a draft in the user's Gmail account. "
+        "Save an email as a draft in the user's Gmail account. The body is plain text; "
+        "pass the optional html_body to also include an HTML version (the draft is then "
+        "multipart/alternative with body as the plain-text fallback). "
         "Never sends; the user reviews and sends it from Gmail. Returns draft_id. "
         "Use only when the user explicitly asks for a draft."
     ),
@@ -245,19 +281,23 @@ def create_gmail_draft_tool(
     subject: str,
     body: str,
     cc: list[str] | None = None,
+    html_body: str | None = None,
 ) -> str:
     """Create a Gmail draft.
 
     Args:
         to: Primary recipient email addresses (at least one).
         subject: Email subject line.
-        body: Plain text email body.
+        body: Plain text email body (the fallback part when html_body is set).
         cc: Optional CC recipient addresses.
+        html_body: Optional HTML version of the body.
     """
     from mcp_email_docs.config import load_settings
     from mcp_email_docs.gmail_tool import create_gmail_draft
 
     args: dict[str, Any] = {"to": to, "subject": subject, "body": body, "cc": cc or []}
+    if html_body is not None:
+        args["html_body"] = html_body
     try:
         settings = load_settings()
         result = create_gmail_draft(args, settings=settings)
