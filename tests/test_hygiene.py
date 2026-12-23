@@ -24,6 +24,17 @@ def test_gitignore_covers_secrets() -> None:
         assert name in lines, f"{name} must be listed in .gitignore"
 
 
+def test_railwayignore_covers_secrets() -> None:
+    railwayignore = (ROOT / ".railwayignore").read_text(encoding="utf-8")
+    lines = {
+        line.strip()
+        for line in railwayignore.splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    }
+    for name in SECRET_BASENAMES:
+        assert name in lines, f"{name} must be listed in .railwayignore"
+
+
 def test_env_example_has_no_real_secrets() -> None:
     text = (ROOT / ".env.example").read_text(encoding="utf-8")
     # Placeholder comments only — no assigned auth token / private material

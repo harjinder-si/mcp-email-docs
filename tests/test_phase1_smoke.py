@@ -44,6 +44,16 @@ def test_logging_redacts_secrets(capsys) -> None:
     assert "[REDACTED]" in captured.err
 
 
+def test_logging_redacts_google_token_json(capsys) -> None:
+    from mcp_email_docs.logging_setup import setup_logging
+
+    setup_logging(level=logging.INFO)
+    logging.getLogger("mcp_email_docs.test").info("GOOGLE_TOKEN_JSON=eyJyZWZyZXNoIjoieCJ9")
+    captured = capsys.readouterr()
+    assert "eyJyZWZyZXNoIjoieCJ9" not in captured.err
+    assert "[REDACTED]" in captured.err
+
+
 def test_cli_help() -> None:
     result = subprocess.run(
         [sys.executable, "-m", "mcp_email_docs", "--help"],

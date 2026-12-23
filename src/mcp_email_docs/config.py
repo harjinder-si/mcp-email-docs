@@ -53,6 +53,7 @@ DEFAULT_LOOPBACK_ORIGINS: tuple[str, ...] = (
 class Settings:
     google_client_secret_file: Path = Path("./credentials.json")
     google_token_file: Path = Path("./token.json")
+    google_token_json: str | None = field(default=None, repr=False)
     mcp_transport: str = "stdio"
     mcp_host: str = "127.0.0.1"
     mcp_port: int = 8000
@@ -94,21 +95,29 @@ def load_settings(*, dotenv: bool = True) -> Settings:
     if dotenv:
         load_dotenv()
 
-    port_raw = os.getenv("MCP_PORT", "8000").strip() or "8000"
+    # MCP_PORT wins; PORT is the platform-injected fallback (e.g. Railway)
+    port_var = "MCP_PORT"
+    port_raw = (os.getenv("MCP_PORT") or "").strip()
+    if not port_raw:
+        port_var = "PORT"
+        port_raw = (os.getenv("PORT") or "").strip() or "8000"
     try:
         port = int(port_raw)
     except ValueError as exc:
-        raise ConfigError(f"Invalid MCP_PORT={port_raw!r}; expected an integer.") from exc
+        raise ConfigError(f"Invalid {port_var}={port_raw!r}; expected an integer.") from exc
 
     token = os.getenv("MCP_AUTH_TOKEN")
     if token is not None and not token.strip():
         token = None
+
+    token_json = (os.getenv("GOOGLE_TOKEN_JSON") or "").strip() or None
 
     settings = Settings(
         google_client_secret_file=Path(
             os.getenv("GOOGLE_CLIENT_SECRET_FILE", "./credentials.json")
         ),
         google_token_file=Path(os.getenv("GOOGLE_TOKEN_FILE", "./token.json")),
+        google_token_json=token_json,
         mcp_transport=os.getenv("MCP_TRANSPORT", "stdio").strip().lower() or "stdio",
         mcp_host=os.getenv("MCP_HOST", "127.0.0.1").strip() or "127.0.0.1",
         mcp_port=port,

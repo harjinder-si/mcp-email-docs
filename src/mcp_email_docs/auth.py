@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import logging
 import os
@@ -21,6 +23,7 @@ logger = logging.getLogger(__name__)
 
 SCOPES: tuple[str, ...] = (
     "https://www.googleapis.com/auth/gmail.send",
+    "https://www.googleapis.com/auth/gmail.compose",
     "https://www.googleapis.com/auth/documents",
 )
 
@@ -68,6 +71,68 @@ def save_credentials(creds: Credentials, token_path: Path) -> None:
     tmp_path.replace(token_path)
     _chmod_private(token_path)
     logger.info("Saved Google OAuth token to %s", token_path)
+
+
+def _decode_token_json(raw: str) -> dict[str, Any]:
+    """Accept base64-encoded or raw authorized-user JSON."""
+    text = raw.strip()
+    if not text.startswith("{"):
+        try:
+            text = base64.b64decode(text, validate=True).decode("utf-8")
+        except (binascii.Error, UnicodeDecodeError) as exc:
+            raise AuthError("GOOGLE_TOKEN_JSON is not valid base64 or JSON.") from exc
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise AuthError("GOOGLE_TOKEN_JSON does not decode to valid JSON.") from exc
+    if not isinstance(payload, dict) or not payload.get("refresh_token"):
+        raise AuthError(
+            "GOOGLE_TOKEN_JSON must be an authorized-user token with a refresh_token. "
+            "Run `python -m mcp_email_docs auth` locally and encode token.json."
+        )
+    return payload
+
+
+def _payload_scopes(payload: dict[str, Any]) -> frozenset[str]:
+    raw = payload.get("scopes") or ()
+    if isinstance(raw, str):
+        raw = raw.split()
+    return frozenset(raw)
+
+
+def _file_has_required_scopes(token_path: Path) -> bool:
+    try:
+        payload = json.loads(token_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    return isinstance(payload, dict) and required_scopes().issubset(_payload_scopes(payload))
+
+
+def bootstrap_token_file(settings: Settings) -> bool:
+    """Write GOOGLE_TOKEN_JSON to the token file if the file does not exist yet.
+
+    An existing file is kept (it may hold a newer refreshed token) unless it lacks
+    required scopes and GOOGLE_TOKEN_JSON grants them, e.g. after a re-auth that
+    added a scope. Returns True when a file was written.
+    """
+    if not settings.google_token_json:
+        return False
+    token_path = settings.google_token_file
+    with _credentials_lock:
+        payload = _decode_token_json(settings.google_token_json)
+        if token_path.is_file():
+            if _file_has_required_scopes(token_path):
+                return False
+            if not required_scopes().issubset(_payload_scopes(payload)):
+                return False
+        _ensure_parent_dir(token_path)
+        tmp_path = token_path.with_suffix(token_path.suffix + ".tmp")
+        tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        _chmod_private(tmp_path)
+        tmp_path.replace(token_path)
+        _chmod_private(token_path)
+    logger.info("Bootstrapped Google OAuth token to %s from GOOGLE_TOKEN_JSON", token_path)
+    return True
 
 
 def load_credentials(token_path: Path) -> Credentials | None:
@@ -152,6 +217,7 @@ def get_credentials(settings: Settings | None = None) -> Credentials:
         ):
             return _cached_credentials
 
+        bootstrap_token_file(settings)
         creds = load_credentials(token_path)
         if creds is None:
             raise AuthError(

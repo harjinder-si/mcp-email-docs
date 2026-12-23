@@ -1,11 +1,15 @@
 # mcp-email-docs
 
-Client-agnostic [MCP](https://modelcontextprotocol.io) server with two tools:
+Client-agnostic [MCP](https://modelcontextprotocol.io) server with these tools:
 
 | Tool | Action |
 |---|---|
 | `send_email` | Send mail from the user's Gmail account |
+| `create_gmail_draft` | Save a plain-text draft in Gmail (never sends) |
 | `append_to_google_doc` | Append plain text to an existing Google Doc (ID or URL) |
+| `create_google_doc` | Create a Google Doc with a title and plain-text body |
+| `replace_google_doc_body` | Overwrite a Doc's whole body, keeping its ID and title |
+| `get_google_doc` | Read a Doc's title and plain-text body |
 
 Transports: **stdio** (local clients) and **Streamable HTTP** (remote / custom agents).
 
@@ -30,7 +34,10 @@ Transports: **stdio** (local clients) and **Streamable HTTP** (remote / custom a
 Least-privilege scopes requested by this server:
 
 - `https://www.googleapis.com/auth/gmail.send`
+- `https://www.googleapis.com/auth/gmail.compose` (drafts)
 - `https://www.googleapis.com/auth/documents`
+
+A token issued before `gmail.compose` was added fails the scope check; re-run `auth`. On Railway, a stored token that lacks a required scope is replaced from `GOOGLE_TOKEN_JSON` at startup when that value has every scope.
 
 ## Install
 
@@ -69,7 +76,8 @@ Copy `.env.example` to `.env` for local shells, or set the same variables in you
 | `GOOGLE_CLIENT_SECRET_FILE` | `./credentials.json` | Desktop OAuth client JSON |
 | `GOOGLE_TOKEN_FILE` | `./token.json` | Stored refresh token |
 | `MCP_TRANSPORT` | `stdio` | `stdio` or `http` |
-| `MCP_HOST` / `MCP_PORT` | `127.0.0.1` / `8000` | HTTP only |
+| `MCP_HOST` / `MCP_PORT` | `127.0.0.1` / `8000` | HTTP only; `MCP_PORT` falls back to `PORT` (set by hosts like Railway) |
+| `GOOGLE_TOKEN_JSON` | unset | Base64 (or raw JSON) of `token.json`; written to `GOOGLE_TOKEN_FILE` at startup only if that file doesn't exist. For hosts without a local disk you can edit |
 | `MCP_AUTH_TOKEN` | unset | **Required** if HTTP binds to a non-loopback host |
 | `MCP_ALLOWED_HOSTS` | loopback defaults | Optional Host allowlist (DNS-rebinding protection) |
 | `MCP_ALLOWED_ORIGINS` | loopback defaults | Optional Origin allowlist (disallowed Origin → 403) |
@@ -311,3 +319,4 @@ After configuring a client:
 - [Implementation plan](docs/implementation-plan.md)
 - [Evals](docs/evals.md)
 - [Edge cases](docs/edge-cases.md)
+- [Deployment plan (Railway)](docs/deployment-plan.md)

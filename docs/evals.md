@@ -167,6 +167,29 @@ with correct MCP_AUTH_TOKEN → tools/list OK
 
 ---
 
+## 6a. Railway deployment evals (E-RWY)
+
+Plan: `docs/deployment-plan.md` §7. Endpoint `https://mcp-email-docs-production-eedf15f6.up.railway.app/mcp` (project `happy-growth`, Free plan). Deployment `0cf56cf3` with `DRY_RUN=true`, `ALLOWED_RECIPIENT_DOMAINS=gmail.com`.
+
+| ID | Priority | Result | Evidence (2026-12-23) |
+|---|---|---|---|
+| E-RWY-01 | Must | [x] Pass | `POST /mcp` without `Authorization` → **401** |
+| E-RWY-02 | Must | [x] Pass | `Authorization: Bearer wrong` → **401**; correct bearer → 200 (control) |
+| E-RWY-03 | Must | [x] Pass | Inspector CLI `tools/list` over HTTPS → exactly `send_email`, `append_to_google_doc` |
+| E-RWY-04 | Must | [x] Pass | `send_email` → `status: dry_run`, `message_id: null`; `append_to_google_doc` (placeholder ID) → `status: dry_run`; dry-run path makes no Google API call |
+| E-RWY-05 | Must | [~] Partial | `Host: evil.example` is rejected at the Railway edge (**404** "Application not found") before reaching the app, so the app's 421 can't be exercised from outside. `Origin: https://evil.example` with a valid bearer → **403** from the app. App-level 421 covered by `tests/test_phase1_smoke.py`; in-container check pending `railway ssh` key |
+| E-RWY-06 | Must | [~] Partial | Logs: no bearer, `GOOGLE_TOKEN_JSON`, refresh/access token, client secret, full recipient address or body (INFO shows only `to=1 … body_bytes=4`). Upload excludes secrets via `.railwayignore` (hygiene test). Listing `/app` in the image pending `railway ssh` key |
+| E-RWY-07 | Should | [ ] Pending | Service has Serverless (sleep) **off** (`sleepApplication: false`), so it never sleeps; needs Serverless enabled to test, or mark N/A if kept always-on |
+| E-RWY-08 | Must | [~] In progress | `DRY_RUN=false` (deployment `8e056ee2`). Live `send_email` to mail2harjinder@gmail.com → `status: sent`, message_id `1a2a3261a1ceb268`. Startup after two redeploys reused `/data/token.json` (no re-bootstrap). Doc append + post-redeploy append pending |
+
+Notes:
+
+- First deploy crash-looped (`No module named mcp_email_docs`): Railpack only installs a bare `pyproject.toml` when a lock file is present. Fixed by committing `uv.lock` (Railpack then runs `uv sync --locked --no-dev --no-editable`); no code change.
+- The service is also connected to GitHub `harjinder-si/mcp-email-docs` (`main`, initial commit only). Variable changes trigger a rebuild from GitHub, which crash-loops (`No module named mcp_email_docs`, Python 3.13) until Phase 1 + `uv.lock` are pushed or the GitHub source is disconnected. Recovered with `railway up`.
+- Google consent screen is **Testing** (Publish button disabled), so the refresh token expires ~7 days after the 2026-12-23 re-auth. Re-auth weekly per deployment plan §8.2.
+
+---
+
 ## 7. Future (post-v1)
 
 When tool descriptions or agent behavior need tuning, add:

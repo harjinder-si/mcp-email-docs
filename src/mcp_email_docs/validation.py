@@ -237,3 +237,142 @@ def parse_append_doc_input(data: dict) -> AppendDocInput:
         raise
     except Exception as exc:
         raise ValidationError(str(exc)) from exc
+
+
+MAX_DOC_TITLE_LEN = 256
+
+
+def _validate_doc_body(value: str) -> str:
+    """Non-empty plain text; NUL stripped, newlines preserved."""
+    if value is None or value.strip() == "":
+        raise ValueError("body must not be empty")
+    if "\x00" in value:
+        value = value.replace("\x00", "")
+    size = len(value.encode("utf-8"))
+    if size > MAX_BODY_BYTES:
+        raise ValueError(
+            f"body exceeds maximum size of {MAX_BODY_BYTES} bytes ({size} bytes)"
+        )
+    return value
+
+
+class CreateDocInput(BaseModel):
+    """Validated input for the create_google_doc tool."""
+
+    model_config = {"extra": "forbid"}
+
+    title: str = Field(..., description="Document title")
+    body: str = Field(..., description="Plain text body")
+
+    @field_validator("title")
+    @classmethod
+    def validate_title(cls, value: str) -> str:
+        cleaned = strip_header_injection(value).strip()
+        if not cleaned:
+            raise ValueError("title must not be empty")
+        if len(cleaned) > MAX_DOC_TITLE_LEN:
+            raise ValueError(f"title must be at most {MAX_DOC_TITLE_LEN} characters")
+        return cleaned
+
+    @field_validator("body")
+    @classmethod
+    def validate_body(cls, value: str) -> str:
+        return _validate_doc_body(value)
+
+
+class ReplaceDocInput(BaseModel):
+    """Validated input for the replace_google_doc_body tool."""
+
+    model_config = {"extra": "forbid"}
+
+    document: str = Field(..., description="Google Doc ID or full docs.google.com URL")
+    body: str = Field(..., description="Plain text that replaces the whole body")
+
+    @field_validator("document")
+    @classmethod
+    def validate_document(cls, value: str) -> str:
+        cleaned = value.strip()
+        extract_document_id(cleaned)
+        return cleaned
+
+    @field_validator("body")
+    @classmethod
+    def validate_body(cls, value: str) -> str:
+        return _validate_doc_body(value)
+
+    @property
+    def document_id(self) -> str:
+        return extract_document_id(self.document)
+
+
+class DraftEmailInput(BaseModel):
+    """Validated input for the create_gmail_draft tool."""
+
+    model_config = {"extra": "forbid"}
+
+    to: list[str] = Field(..., min_length=1, description="Primary recipients")
+    subject: str = Field(..., description="Email subject (max 998 characters)")
+    body: str = Field(..., description="Plain text email body")
+    cc: list[str] = Field(default_factory=list, description="CC recipients")
+
+    @field_validator("subject")
+    @classmethod
+    def validate_subject(cls, value: str) -> str:
+        cleaned = strip_header_injection(value).strip()
+        if not cleaned:
+            raise ValueError("subject must not be empty")
+        if len(cleaned) > MAX_SUBJECT_LEN:
+            raise ValueError(f"subject must be at most {MAX_SUBJECT_LEN} characters")
+        return cleaned
+
+    @field_validator("body")
+    @classmethod
+    def validate_body(cls, value: str) -> str:
+        return _validate_doc_body(value)
+
+    @field_validator("to", "cc", mode="before")
+    @classmethod
+    def coerce_list(cls, value: object) -> object:
+        if value is None:
+            return []
+        return value
+
+    @field_validator("to", "cc")
+    @classmethod
+    def validate_addresses(cls, value: list[str]) -> list[str]:
+        return [normalize_email(addr) for addr in value]
+
+    @model_validator(mode="after")
+    def validate_recipient_caps(self) -> DraftEmailInput:
+        if not self.to:
+            raise ValueError("to must contain at least one email address")
+        total = len(self.to) + len(self.cc)
+        if total > MAX_RECIPIENTS:
+            raise ValueError(
+                f"at most {MAX_RECIPIENTS} recipients allowed across to/cc (got {total})"
+            )
+        return self
+
+    def all_recipients(self) -> list[str]:
+        return [*self.to, *self.cc]
+
+
+def _parse(model: type[BaseModel], data: dict) -> BaseModel:
+    try:
+        return model.model_validate(data)
+    except ValidationError:
+        raise
+    except Exception as exc:
+        raise ValidationError(str(exc)) from exc
+
+
+def parse_create_doc_input(data: dict) -> CreateDocInput:
+    return _parse(CreateDocInput, data)  # type: ignore[return-value]
+
+
+def parse_replace_doc_input(data: dict) -> ReplaceDocInput:
+    return _parse(ReplaceDocInput, data)  # type: ignore[return-value]
+
+
+def parse_draft_email_input(data: dict) -> DraftEmailInput:
+    return _parse(DraftEmailInput, data)  # type: ignore[return-value]

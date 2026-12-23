@@ -14,6 +14,7 @@ _REDACT_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?i)(access_token\s*[:=]\s*)\S+"),
     re.compile(r"(?i)(client_secret\s*[:=]\s*)\S+"),
     re.compile(r"(?i)(mcp_auth_token\s*[:=]\s*)\S+"),
+    re.compile(r"(?i)(google_token_json\s*[:=]\s*)\S+"),
     re.compile(r"(?i)(api[_-]?key\s*[:=]\s*)\S+"),
 )
 

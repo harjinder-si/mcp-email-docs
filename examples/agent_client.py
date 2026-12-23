@@ -59,8 +59,8 @@ async def run(*, dry_run: bool, to_email: str | None, document: str | None) -> i
             listed = await session.list_tools()
             names = sorted(t.name for t in listed.tools)
             print("tools/list:", names)
-            if names != ["append_to_google_doc", "send_email"]:
-                print("ERROR: expected exactly send_email and append_to_google_doc", file=sys.stderr)
+            if not {"append_to_google_doc", "send_email"}.issubset(names):
+                print("ERROR: expected send_email and append_to_google_doc", file=sys.stderr)
                 return 1
 
             for tool in listed.tools:

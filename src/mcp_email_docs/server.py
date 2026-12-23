@@ -21,9 +21,10 @@ logger = logging.getLogger(__name__)
 mcp = FastMCP(
     name="email-docs",
     instructions=(
-        "MCP server for sending email via the user's Gmail account and appending "
-        "text to Google Docs. Only use these tools when the user explicitly asks. "
-        "Confirm recipients and content with the user before sending email."
+        "MCP server for the user's Gmail (send email, create drafts) and Google Docs "
+        "(create, replace body, append, read). Only use these tools when the user "
+        "explicitly asks. Confirm recipients and content with the user before "
+        "sending email. create_gmail_draft never sends."
     ),
 )
 
@@ -140,6 +141,131 @@ def append_to_google_doc_tool(
         _raise_tool_error(exc, document_id=document_id)
 
 
+def _safe_document_id(document: str) -> str | None:
+    from mcp_email_docs.validation import extract_document_id
+
+    try:
+        return extract_document_id(document)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+@mcp.tool(
+    name="create_google_doc",
+    description=(
+        "Create a new Google Doc with a title and a plain-text body. "
+        "Returns document_id and document_url. "
+        "Use only when the user explicitly asks to create a document."
+    ),
+)
+def create_google_doc_tool(title: str, body: str) -> str:
+    """Create a Google Doc.
+
+    Args:
+        title: Document title.
+        body: Plain text written as the document body (line breaks preserved).
+    """
+    from mcp_email_docs.config import load_settings
+    from mcp_email_docs.docs_tool import create_google_doc
+
+    try:
+        settings = load_settings()
+        result = create_google_doc({"title": title, "body": body}, settings=settings)
+        return json.dumps(result)
+    except Exception as exc:  # noqa: BLE001
+        _raise_tool_error(exc)
+
+
+@mcp.tool(
+    name="replace_google_doc_body",
+    description=(
+        "Replace the entire body of an existing Google Doc with plain text, "
+        "keeping the same document ID and title. Returns document_id and document_url. "
+        "Use only when the user explicitly asks to overwrite a document. "
+        "Accepts a document ID or a full docs.google.com URL."
+    ),
+)
+def replace_google_doc_body_tool(document: str, body: str) -> str:
+    """Overwrite a Google Doc body.
+
+    Args:
+        document: Google Doc ID or full Google Docs URL.
+        body: Plain text that replaces the whole body (line breaks preserved).
+    """
+    from mcp_email_docs.config import load_settings
+    from mcp_email_docs.docs_tool import replace_google_doc_body
+
+    document_id = _safe_document_id(document)
+    try:
+        settings = load_settings()
+        result = replace_google_doc_body(
+            {"document": document, "body": body}, settings=settings
+        )
+        return json.dumps(result)
+    except Exception as exc:  # noqa: BLE001
+        _raise_tool_error(exc, document_id=document_id)
+
+
+@mcp.tool(
+    name="get_google_doc",
+    description=(
+        "Read a Google Doc and return its document_id, document_url, title, and "
+        "plain-text body. Read-only. "
+        "Accepts a document ID or a full docs.google.com URL."
+    ),
+)
+def get_google_doc_tool(document: str) -> str:
+    """Read a Google Doc.
+
+    Args:
+        document: Google Doc ID or full Google Docs URL.
+    """
+    from mcp_email_docs.config import load_settings
+    from mcp_email_docs.docs_tool import get_google_doc
+
+    document_id = _safe_document_id(document)
+    try:
+        settings = load_settings()
+        result = get_google_doc(document, settings=settings)
+        return json.dumps(result)
+    except Exception as exc:  # noqa: BLE001
+        _raise_tool_error(exc, document_id=document_id)
+
+
+@mcp.tool(
+    name="create_gmail_draft",
+    description=(
+        "Save a plain-text email as a draft in the user's Gmail account. "
+        "Never sends; the user reviews and sends it from Gmail. Returns draft_id. "
+        "Use only when the user explicitly asks for a draft."
+    ),
+)
+def create_gmail_draft_tool(
+    to: list[str],
+    subject: str,
+    body: str,
+    cc: list[str] | None = None,
+) -> str:
+    """Create a Gmail draft.
+
+    Args:
+        to: Primary recipient email addresses (at least one).
+        subject: Email subject line.
+        body: Plain text email body.
+        cc: Optional CC recipient addresses.
+    """
+    from mcp_email_docs.config import load_settings
+    from mcp_email_docs.gmail_tool import create_gmail_draft
+
+    args: dict[str, Any] = {"to": to, "subject": subject, "body": body, "cc": cc or []}
+    try:
+        settings = load_settings()
+        result = create_gmail_draft(args, settings=settings)
+        return json.dumps(result)
+    except Exception as exc:  # noqa: BLE001
+        _raise_tool_error(exc)
+
+
 def run_stdio() -> None:
     """Start the MCP server on stdio. Logs go to stderr only."""
     setup_logging()
@@ -191,11 +317,23 @@ def run_http(settings: Settings | None = None) -> None:
     )
 
 
+def _bootstrap_token(settings: Settings) -> None:
+    """Materialize GOOGLE_TOKEN_JSON before serving; tools report auth errors later."""
+    from mcp_email_docs.auth import AuthError, bootstrap_token_file
+
+    setup_logging()
+    try:
+        bootstrap_token_file(settings)
+    except AuthError as exc:
+        logger.error("%s", exc)
+
+
 def run_server(settings: Settings | None = None) -> None:
     """Start the MCP server on the transport selected by settings."""
     from mcp_email_docs.config import load_settings
 
     settings = settings or load_settings()
+    _bootstrap_token(settings)
     if settings.is_http:
         run_http(settings)
     else:

@@ -1,4 +1,4 @@
-"""append_to_google_doc tool — Docs API insertText at end of body."""
+"""Google Docs tools — append, create, replace body, and read."""
 
 from __future__ import annotations
 
@@ -13,7 +13,10 @@ from mcp_email_docs.errors import ErrorKind, ToolError, map_http_error
 from mcp_email_docs.retry import call_with_retry
 from mcp_email_docs.validation import (
     document_edit_url,
+    extract_document_id,
     parse_append_doc_input,
+    parse_create_doc_input,
+    parse_replace_doc_input,
 )
 
 logger = logging.getLogger(__name__)
@@ -97,4 +100,215 @@ def append_to_google_doc(
         "document_id": payload.document_id,
         "characters_appended": characters_appended,
         "document_url": doc_url,
+    }
+
+
+def _run_docs_call(
+    fn: Any, *, document_id: str | None, action: str
+) -> dict[str, Any]:
+    """Execute a Docs API call with retry and mapped errors."""
+    try:
+        return call_with_retry(fn)
+    except HttpError as exc:
+        raise map_http_error(exc, service="docs", document_id=document_id) from exc
+    except AuthError:
+        raise
+    except ToolError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("Unexpected Docs %s failure", action)
+        raise ToolError(
+            f"Google Docs {action} failed due to an unexpected error.",
+            ErrorKind.UPSTREAM,
+        ) from exc
+
+
+def build_insert_at_start_request(text: str) -> dict[str, Any]:
+    """Docs batchUpdate body: insertText at the start of an empty body."""
+    return {"requests": [{"insertText": {"text": text, "location": {"index": 1}}}]}
+
+
+def build_replace_request(text: str, body_end_index: int) -> dict[str, Any]:
+    """Delete the whole body (keeping the final newline Docs requires), then insert."""
+    requests: list[dict[str, Any]] = []
+    if body_end_index > 2:
+        requests.append(
+            {
+                "deleteContentRange": {
+                    "range": {"startIndex": 1, "endIndex": body_end_index - 1}
+                }
+            }
+        )
+    requests.append({"insertText": {"text": text, "location": {"index": 1}}})
+    return {"requests": requests}
+
+
+def body_end_index(document: dict[str, Any]) -> int:
+    content = (document.get("body") or {}).get("content") or []
+    if not content:
+        return 1
+    return int(content[-1].get("endIndex", 1))
+
+
+def document_plain_text(document: dict[str, Any]) -> str:
+    """Body text from paragraph text runs, without Docs' trailing newline."""
+    parts: list[str] = []
+    for element in (document.get("body") or {}).get("content") or []:
+        paragraph = element.get("paragraph")
+        if not paragraph:
+            continue
+        for run in paragraph.get("elements") or []:
+            text_run = run.get("textRun")
+            if text_run and "content" in text_run:
+                parts.append(text_run["content"])
+    text = "".join(parts)
+    return text[:-1] if text.endswith("\n") else text
+
+
+def create_google_doc(
+    raw_args: dict[str, Any],
+    *,
+    settings: Settings | None = None,
+    docs_service: Any | None = None,
+) -> dict[str, Any]:
+    """Create a Google Doc with a title and plain-text body."""
+    settings = settings or load_settings()
+    payload = parse_create_doc_input(raw_args)
+
+    if settings.dry_run:
+        logger.info(
+            "DRY_RUN create_google_doc: title_len=%d characters=%d",
+            len(payload.title),
+            len(payload.body),
+        )
+        return {
+            "status": "dry_run",
+            "document_id": None,
+            "document_url": None,
+            "title": payload.title,
+            "characters_written": len(payload.body),
+        }
+
+    service = docs_service or build_service("docs", "v1", settings=settings)
+    created = _run_docs_call(
+        lambda: service.documents().create(body={"title": payload.title}).execute(),
+        document_id=None,
+        action="create",
+    )
+    document_id = created.get("documentId")
+    if not document_id:
+        raise ToolError(
+            "Google Docs create succeeded but response lacked documentId",
+            ErrorKind.UPSTREAM,
+        )
+
+    insert = build_insert_at_start_request(payload.body)
+    _run_docs_call(
+        lambda: service.documents()
+        .batchUpdate(documentId=document_id, body=insert)
+        .execute(),
+        document_id=document_id,
+        action="write",
+    )
+
+    logger.info(
+        "create_google_doc ok document_id=%s characters=%d",
+        document_id,
+        len(payload.body),
+    )
+    return {
+        "status": "created",
+        "document_id": document_id,
+        "document_url": document_edit_url(document_id),
+        "title": payload.title,
+        "characters_written": len(payload.body),
+    }
+
+
+def replace_google_doc_body(
+    raw_args: dict[str, Any],
+    *,
+    settings: Settings | None = None,
+    docs_service: Any | None = None,
+) -> dict[str, Any]:
+    """Replace the entire body of an existing Google Doc with plain text."""
+    settings = settings or load_settings()
+    payload = parse_replace_doc_input(raw_args)
+    document_id = payload.document_id
+    doc_url = document_edit_url(document_id)
+
+    if settings.dry_run:
+        logger.info(
+            "DRY_RUN replace_google_doc_body: document_id=%s characters=%d",
+            document_id,
+            len(payload.body),
+        )
+        return {
+            "status": "dry_run",
+            "document_id": document_id,
+            "document_url": doc_url,
+            "characters_written": len(payload.body),
+        }
+
+    service = docs_service or build_service("docs", "v1", settings=settings)
+    current = _run_docs_call(
+        lambda: service.documents().get(documentId=document_id).execute(),
+        document_id=document_id,
+        action="read",
+    )
+    request = build_replace_request(payload.body, body_end_index(current))
+    _run_docs_call(
+        lambda: service.documents()
+        .batchUpdate(documentId=document_id, body=request)
+        .execute(),
+        document_id=document_id,
+        action="replace",
+    )
+
+    logger.info(
+        "replace_google_doc_body ok document_id=%s characters=%d",
+        document_id,
+        len(payload.body),
+    )
+    return {
+        "status": "replaced",
+        "document_id": document_id,
+        "document_url": doc_url,
+        "characters_written": len(payload.body),
+    }
+
+
+def get_google_doc(
+    document: str,
+    *,
+    settings: Settings | None = None,
+    docs_service: Any | None = None,
+) -> dict[str, Any]:
+    """Read a Google Doc's title and plain-text body."""
+    settings = settings or load_settings()
+    document_id = extract_document_id(document)
+    doc_url = document_edit_url(document_id)
+
+    if settings.dry_run:
+        logger.info("DRY_RUN get_google_doc: document_id=%s", document_id)
+        return {
+            "status": "dry_run",
+            "document_id": document_id,
+            "document_url": doc_url,
+            "title": None,
+            "body": None,
+        }
+
+    service = docs_service or build_service("docs", "v1", settings=settings)
+    doc = _run_docs_call(
+        lambda: service.documents().get(documentId=document_id).execute(),
+        document_id=document_id,
+        action="read",
+    )
+    return {
+        "status": "ok",
+        "document_id": document_id,
+        "document_url": doc_url,
+        "title": doc.get("title"),
+        "body": document_plain_text(doc),
     }

@@ -19,8 +19,10 @@ from mcp_email_docs.limits import (
 )
 from mcp_email_docs.retry import call_with_retry
 from mcp_email_docs.validation import (
+    DraftEmailInput,
     SendEmailInput,
     enforce_recipient_allowlist,
+    parse_draft_email_input,
     parse_send_email_input,
 )
 
@@ -138,4 +140,88 @@ def send_email(
         "status": "sent",
         "message_id": message_id,
         "thread_id": thread_id,
+    }
+
+
+def build_draft_message(payload: DraftEmailInput) -> EmailMessage:
+    """Plain-text MIME message for a Gmail draft."""
+    msg = EmailMessage()
+    msg["To"] = ", ".join(payload.to)
+    msg["Subject"] = payload.subject
+    if payload.cc:
+        msg["Cc"] = ", ".join(payload.cc)
+    msg.set_content(payload.body, subtype="plain")
+    return msg
+
+
+def create_gmail_draft(
+    raw_args: dict[str, Any],
+    *,
+    settings: Settings | None = None,
+    gmail_service: Any | None = None,
+) -> dict[str, Any]:
+    """Validate and save (or dry-run) a Gmail draft. Never sends."""
+    settings = settings or load_settings()
+    payload = parse_draft_email_input(raw_args)
+    enforce_recipient_allowlist(
+        payload.all_recipients(),
+        settings.allowed_recipient_domains,
+    )
+
+    if settings.dry_run:
+        logger.info(
+            "DRY_RUN create_gmail_draft: to=%d cc=%d subject_len=%d body_bytes=%d",
+            len(payload.to),
+            len(payload.cc),
+            len(payload.subject),
+            len(payload.body.encode("utf-8")),
+        )
+        return {
+            "status": "dry_run",
+            "draft_id": None,
+            "message_id": None,
+            "to": payload.to,
+            "cc": payload.cc,
+            "subject": payload.subject,
+            "body_bytes": len(payload.body.encode("utf-8")),
+        }
+
+    service = gmail_service or build_service("gmail", "v1", settings=settings)
+    raw = mime_to_gmail_raw(build_draft_message(payload))
+
+    def _execute() -> dict[str, Any]:
+        return (
+            service.users()
+            .drafts()
+            .create(userId="me", body={"message": {"raw": raw}})
+            .execute()
+        )
+
+    try:
+        draft = call_with_retry(_execute)
+    except HttpError as exc:
+        raise map_http_error(exc, service="gmail") from exc
+    except AuthError:
+        raise
+    except ToolError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("Unexpected Gmail draft failure")
+        raise ToolError(
+            "Gmail draft creation failed due to an unexpected error.",
+            ErrorKind.UPSTREAM,
+        ) from exc
+
+    draft_id = draft.get("id")
+    if not draft_id:
+        raise ToolError(
+            "Gmail draft created but response lacked draft id",
+            ErrorKind.UPSTREAM,
+        )
+    message_id = (draft.get("message") or {}).get("id")
+    logger.info("create_gmail_draft ok draft_id=%s", draft_id)
+    return {
+        "status": "drafted",
+        "draft_id": draft_id,
+        "message_id": message_id,
     }

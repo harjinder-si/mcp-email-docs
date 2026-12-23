@@ -1,0 +1,21 @@
+# Secrets & local config (never upload to Railway)
+credentials.json
+token.json
+.env
+.env.local
+*.pem
+client_secret*.json
+.cursor/
+
+# Local-only artifacts
+.git/
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.log
+logs/

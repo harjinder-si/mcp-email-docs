@@ -18,6 +18,14 @@ from mcp_email_docs.validation import (
 )
 
 SAMPLE_ID = "1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms"
+ALL_TOOLS = {
+    "send_email",
+    "append_to_google_doc",
+    "create_google_doc",
+    "replace_google_doc_body",
+    "get_google_doc",
+    "create_gmail_draft",
+}
 
 
 def _settings(**kwargs: object) -> Settings:
@@ -194,7 +202,7 @@ def test_both_tools_registered() -> None:
 
     tools = getattr(mcp, "_tool_manager").list_tools()
     names = {t.name for t in tools}
-    assert names == {"send_email", "append_to_google_doc"}
+    assert names == ALL_TOOLS
 
 
 def test_append_tool_dry_run_json(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -226,11 +234,11 @@ def test_ad_a10_canonical_document_url() -> None:
 
 
 def test_discovery_tool_schemas_and_descriptions() -> None:
-    """E-DISC-01 / MCP-01: exactly two tools with descriptions + schemas."""
+    """E-DISC-01 / MCP-01: every tool has a description + schema."""
     from mcp_email_docs.server import mcp
 
     tools = getattr(mcp, "_tool_manager").list_tools()
-    assert {t.name for t in tools} == {"send_email", "append_to_google_doc"}
+    assert {t.name for t in tools} == ALL_TOOLS
     for tool in tools:
         assert tool.description and len(tool.description.strip()) > 20
         schema = tool.parameters

@@ -13,6 +13,7 @@ from google.oauth2.credentials import Credentials
 from mcp_email_docs.auth import (
     SCOPES,
     AuthError,
+    bootstrap_token_file,
     clear_credentials_cache,
     get_credentials,
     load_credentials,
@@ -79,6 +80,95 @@ def test_get_credentials_missing_token(tmp_path: Path) -> None:
     settings = Settings(google_token_file=tmp_path / "token.json")
     with pytest.raises(AuthError, match="No Google token"):
         get_credentials(settings)
+
+
+def _token_b64(creds: Credentials) -> str:
+    import base64
+
+    return base64.b64encode(creds.to_json().encode("utf-8")).decode("ascii")
+
+
+def test_bootstrap_writes_token_from_base64(tmp_path: Path) -> None:
+    token_path = tmp_path / "data" / "token.json"
+    settings = Settings(google_token_file=token_path, google_token_json=_token_b64(_make_creds()))
+    assert bootstrap_token_file(settings) is True
+    data = json.loads(token_path.read_text(encoding="utf-8"))
+    assert data["refresh_token"] == "refresh"
+
+
+def test_bootstrap_accepts_raw_json(tmp_path: Path) -> None:
+    token_path = tmp_path / "token.json"
+    settings = Settings(google_token_file=token_path, google_token_json=_make_creds().to_json())
+    assert bootstrap_token_file(settings) is True
+    assert token_path.is_file()
+
+
+def _write_token_with_scopes(token_path: Path, scopes: list[str], refresh: str) -> None:
+    payload = json.loads(_make_creds(refresh_token=refresh).to_json())
+    payload["scopes"] = scopes
+    token_path.write_text(json.dumps(payload), encoding="utf-8")
+
+
+def test_bootstrap_replaces_file_missing_scopes(tmp_path: Path) -> None:
+    token_path = tmp_path / "token.json"
+    _write_token_with_scopes(
+        token_path, ["https://www.googleapis.com/auth/gmail.send"], "old-narrow"
+    )
+    settings = Settings(
+        google_token_file=token_path,
+        google_token_json=_token_b64(_make_creds(refresh_token="new-wide")),
+    )
+    assert bootstrap_token_file(settings) is True
+    data = json.loads(token_path.read_text(encoding="utf-8"))
+    assert data["refresh_token"] == "new-wide"
+
+
+def test_bootstrap_keeps_narrow_file_when_env_also_narrow(tmp_path: Path) -> None:
+    narrow = ["https://www.googleapis.com/auth/gmail.send"]
+    token_path = tmp_path / "token.json"
+    _write_token_with_scopes(token_path, narrow, "file")
+    env_payload = json.loads(_make_creds(refresh_token="env").to_json())
+    env_payload["scopes"] = narrow
+    settings = Settings(google_token_file=token_path, google_token_json=json.dumps(env_payload))
+    assert bootstrap_token_file(settings) is False
+    data = json.loads(token_path.read_text(encoding="utf-8"))
+    assert data["refresh_token"] == "file"
+
+
+def test_bootstrap_never_overwrites_existing_file(tmp_path: Path) -> None:
+    token_path = tmp_path / "token.json"
+    save_credentials(_make_creds(refresh_token="refreshed"), token_path)
+    settings = Settings(
+        google_token_file=token_path,
+        google_token_json=_token_b64(_make_creds(refresh_token="stale")),
+    )
+    assert bootstrap_token_file(settings) is False
+    data = json.loads(token_path.read_text(encoding="utf-8"))
+    assert data["refresh_token"] == "refreshed"
+
+
+def test_bootstrap_noop_without_env(tmp_path: Path) -> None:
+    token_path = tmp_path / "token.json"
+    assert bootstrap_token_file(Settings(google_token_file=token_path)) is False
+    assert not token_path.exists()
+
+
+@pytest.mark.parametrize("bad", ["%%%not-base64%%%", "bm90IGpzb24=", '{"token": "x"}'])
+def test_bootstrap_rejects_invalid_value(tmp_path: Path, bad: str) -> None:
+    token_path = tmp_path / "token.json"
+    settings = Settings(google_token_file=token_path, google_token_json=bad)
+    with pytest.raises(AuthError, match="GOOGLE_TOKEN_JSON") as excinfo:
+        bootstrap_token_file(settings)
+    assert bad not in str(excinfo.value)
+    assert not token_path.exists()
+
+
+def test_get_credentials_bootstraps_missing_file(tmp_path: Path) -> None:
+    token_path = tmp_path / "token.json"
+    settings = Settings(google_token_file=token_path, google_token_json=_token_b64(_make_creds()))
+    creds = get_credentials(settings)
+    assert creds.token == "access"
+    assert token_path.is_file()
 
 
 def test_get_credentials_missing_scopes(tmp_path: Path) -> None:

@@ -13,7 +13,9 @@ def test_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("MCP_TRANSPORT", raising=False)
     monkeypatch.delenv("MCP_HOST", raising=False)
     monkeypatch.delenv("MCP_PORT", raising=False)
+    monkeypatch.delenv("PORT", raising=False)
     monkeypatch.delenv("MCP_AUTH_TOKEN", raising=False)
+    monkeypatch.delenv("GOOGLE_TOKEN_JSON", raising=False)
     monkeypatch.delenv("DRY_RUN", raising=False)
     monkeypatch.delenv("ALLOWED_RECIPIENT_DOMAINS", raising=False)
     monkeypatch.delenv("GOOGLE_CLIENT_SECRET_FILE", raising=False)
@@ -26,6 +28,33 @@ def test_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.mcp_auth_token is None
     assert settings.dry_run is False
     assert settings.allowed_recipient_domains == frozenset()
+    assert settings.google_token_json is None
+
+
+def test_port_falls_back_to_platform_port(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("MCP_PORT", raising=False)
+    monkeypatch.setenv("PORT", "1234")
+    assert load_settings(dotenv=False).mcp_port == 1234
+
+
+def test_mcp_port_wins_over_platform_port(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MCP_PORT", "9001")
+    monkeypatch.setenv("PORT", "1234")
+    assert load_settings(dotenv=False).mcp_port == 9001
+
+
+def test_invalid_platform_port(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("MCP_PORT", raising=False)
+    monkeypatch.setenv("PORT", "abc")
+    with pytest.raises(ConfigError, match="PORT"):
+        load_settings(dotenv=False)
+
+
+def test_google_token_json_not_in_repr(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GOOGLE_TOKEN_JSON", "c2VjcmV0")
+    settings = load_settings(dotenv=False)
+    assert settings.google_token_json == "c2VjcmV0"
+    assert "c2VjcmV0" not in repr(settings)
 
 
 def test_cf01_invalid_transport(monkeypatch: pytest.MonkeyPatch) -> None:
