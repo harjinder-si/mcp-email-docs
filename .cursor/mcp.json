@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "email-docs": {
+      "command": "C:\\Users\\shalb\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+      "args": ["-m", "mcp_email_docs", "serve"],
+      "env": {
+        "GOOGLE_CLIENT_SECRET_FILE": "D:\\MCP\\credentials.json",
+        "GOOGLE_TOKEN_FILE": "D:\\MCP\\token.json"
+      }
+    }
+  }
+}

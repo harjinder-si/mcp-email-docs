@@ -1,0 +1,39 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "mcp-email-docs"
+version = "1.0.0"
+description = "MCP server exposing Gmail send and Google Docs append tools"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+authors = [{ name = "mcp-email-docs" }]
+keywords = ["mcp", "gmail", "google-docs", "fastmcp"]
+dependencies = [
+    "mcp>=1.2.0,<2",
+    "python-dotenv>=1.0.0",
+    "pydantic>=2.0.0",
+    "google-api-python-client>=2.100.0",
+    "google-auth-oauthlib>=1.2.0",
+    "google-auth-httplib2>=0.2.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[project.scripts]
+mcp-email-docs = "mcp_email_docs.__main__:main"
+
+[project.urls]
+Documentation = "README.md"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/mcp_email_docs"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
